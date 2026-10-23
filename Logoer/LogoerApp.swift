@@ -39,6 +39,7 @@ class AppDelegate: NSObject, NSApplicationDelegate {
     @AppStorage("maskInterval") var maskInterval = 5
     let th = DispatchQueue.global(qos: .background)
     let NC = NSWorkspace.shared.notificationCenter
+    private var displayRefresh: DispatchWorkItem?
     
     func applicationDidFinishLaunching(_ notification: Notification) {
         th.async {
@@ -52,7 +53,10 @@ class AppDelegate: NSObject, NSApplicationDelegate {
         th.async {
             while true {
                 Thread.sleep(forTimeInterval: 0.5)
-                DispatchQueue.main.async { getFullScreens() }
+                DispatchQueue.main.async {
+                    repairLogoPositions()
+                    getFullScreens()
+                }
             }
         }
         th.async {
@@ -66,7 +70,7 @@ class AppDelegate: NSObject, NSApplicationDelegate {
         if #available(macOS 15, *) { aboveSequoia = true }
         refeshMask()
         createLogo()
-        CGDisplayRegisterReconfigurationCallback(displayReconfigurationCallback, nil)
+        NotificationCenter.default.addObserver(self, selector: #selector(onScreenParametersChanged), name: NSApplication.didChangeScreenParametersNotification, object: nil)
         NC.addObserver(self, selector: #selector(onDisplayWake), name: NSWorkspace.screensDidWakeNotification, object: nil)
         NC.addObserver(self, selector: #selector(didActivateApplication(_:)), name: NSWorkspace.didActivateApplicationNotification, object: nil)
         tips(id: "logoer.first-start.note", text: "When Logoer is running, you can run it again to bring up the settings panel.")
@@ -74,8 +78,9 @@ class AppDelegate: NSObject, NSApplicationDelegate {
     }
     
     func applicationWillTerminate(_ aNotification: Notification) {
-        CGDisplayRemoveReconfigurationCallback(displayReconfigurationCallback, nil)
-        NSWorkspace.shared.notificationCenter.removeObserver(self, name: NSWorkspace.didActivateApplicationNotification, object: nil)
+        displayRefresh?.cancel()
+        NotificationCenter.default.removeObserver(self)
+        NC.removeObserver(self)
     }
     
     func applicationShouldHandleReopen(_ sender: NSApplication, hasVisibleWindows: Bool) -> Bool {
@@ -94,6 +99,14 @@ class AppDelegate: NSObject, NSApplicationDelegate {
         return true
     }
     
+    @objc func onScreenParametersChanged() {
+        // Wait for AppKit to finish updating the display layout, and coalesce bursts.
+        displayRefresh?.cancel()
+        let refresh = DispatchWorkItem { createLogo() }
+        displayRefresh = refresh
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.2, execute: refresh)
+    }
+
     @objc func onDisplayWake() { print("Display WakeUp"); createLogo() }
     
     @objc func didActivateApplication(_ notification: Notification) {
@@ -120,9 +133,22 @@ func getIcon(app: NSRunningApplication?) -> NSImage {
     return NSImage.appiconBack
 }
 
-func displayReconfigurationCallback(display: CGDirectDisplayID, flags: CGDisplayChangeSummaryFlags, userInfo: UnsafeMutableRawPointer?) {
-    print("Display Re-Configuration: \(flags)")
-    createLogo()
+func repairLogoPositions() {
+    precondition(Thread.isMainThread)
+    let screens = NSScreen.screens
+    // A transient empty display list must not destroy the current overlays.
+    guard !screens.isEmpty else { return }
+    let windows = NSApp.windows.compactMap { $0 as? LogoWindow }
+    let displayIDs = Set(screens.compactMap { $0.displayID })
+    if windows.count != screens.count || Set(windows.compactMap { $0.targetDisplayID }) != displayIDs {
+        createLogo()
+        return
+    }
+    for window in windows {
+        if let screen = screens.first(where: { $0.displayID == window.targetDisplayID }) {
+            window.restorePlacement(on: screen)
+        }
+    }
 }
 
 func refeshMask() {
@@ -141,21 +167,21 @@ func refeshMask() {
 }
 
 func createLogo(noCache: Bool = false) {
-    @AppStorage("logoStyle") var logoStyle = "rainbow"
+    precondition(Thread.isMainThread)
     print("refesh logo at: \(Date())")
-    for w in NSApp.windows.filter({ $0.title == "logo" }) { w.close() }
+    let screens = NSScreen.screens
+    guard !screens.isEmpty else { return }
+    for window in NSApp.windows.compactMap({ $0 as? LogoWindow }) { window.close() }
     
     if noCache {
         SDImageCache.shared.clearMemory()
         SDImageCache.shared.clearDisk()
     }
     
-    let screens = NSScreen.screens
     for index in screens.indices {
         let screen = screens[index]
         let maskURL = getMaskURL(index: index)
-        let appleMenuBarHeight = screen.frame.height - screen.visibleFrame.height - (screen.visibleFrame.origin.y - screen.frame.origin.y) - 1
-        let logo = NSWindow(contentRect: NSRect(x:0, y: 0, width: 24, height: 24), styleMask: [.fullSizeContentView], backing: .buffered, defer: false)
+        let logo = LogoWindow(screen: screen)
         logo.contentView = NSHostingView(rootView: ContentView(model: dataModel, screen: screen, maskURL: maskURL))
         logo.title = "logo".local
         logo.isOpaque = false
@@ -167,7 +193,6 @@ func createLogo(noCache: Bool = false) {
         logo.backgroundColor = .clear
         logo.collectionBehavior = [.canJoinAllSpaces, .transient]
         //if pinOnScreen { logo.collectionBehavior = [.canJoinAllSpaces, .transient] }
-        logo.setFrameOrigin(NSPoint(x: 15 + screen.frame.minX, y: screen.frame.minY + screen.frame.height - appleMenuBarHeight/2 - 12))
         logo.orderFront(nil)
     }
 }
