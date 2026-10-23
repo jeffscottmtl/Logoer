@@ -2,9 +2,11 @@ import AppKit
 import os.log
 
 /// An overlay belongs to a display even if the system moves it onto another one.
-final class LogoWindow: NSWindow {
+final class LogoWindow: NSWindow, NSWindowDelegate {
     let targetDisplayID: CGDirectDisplayID?
     private var menuBarHeight: CGFloat
+    private var pendingPlacementRepair: DispatchWorkItem?
+    private var isApplyingPlacement = false
 
     static func logoFrame(screenFrame: NSRect, visibleFrame: NSRect, minimumMenuBarHeight: CGFloat = 22) -> NSRect {
         let menuBarHeight = max(screenFrame.maxY - visibleFrame.maxY, minimumMenuBarHeight) - 1
@@ -29,6 +31,32 @@ final class LogoWindow: NSWindow {
         isReleasedWhenClosed = false
         isMovable = false
         isMovableByWindowBackground = false
+        delegate = self
+    }
+
+    func windowDidMove(_ notification: Notification) { schedulePlacementRepair() }
+
+    func windowDidResize(_ notification: Notification) { schedulePlacementRepair() }
+
+    func windowWillClose(_ notification: Notification) {
+        pendingPlacementRepair?.cancel()
+        pendingPlacementRepair = nil
+    }
+
+    private func schedulePlacementRepair() {
+        guard !isApplyingPlacement, pendingPlacementRepair == nil else { return }
+        let repair = DispatchWorkItem { [weak self] in
+            guard let self = self else { return }
+            self.pendingPlacementRepair = nil
+            guard self.isVisible, let displayID = self.targetDisplayID,
+                  let screen = NSScreen.screens.first(where: {
+                      $0.deviceDescription[NSDeviceDescriptionKey("NSScreenNumber")] as? CGDirectDisplayID == displayID
+                  }) else { return }
+            self.restorePlacement(on: screen)
+        }
+        pendingPlacementRepair = repair
+        // Coalesce a burst of system moves, then repair once after it settles.
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.1, execute: repair)
     }
 
     // This overlay intentionally occupies the menu bar, outside visibleFrame.
@@ -40,6 +68,8 @@ final class LogoWindow: NSWindow {
     @discardableResult
     func restorePlacement(on screen: NSScreen) -> Bool {
         precondition(Thread.isMainThread)
+        pendingPlacementRepair?.cancel()
+        pendingPlacementRepair = nil
         // Full screen and auto-hide temporarily remove the menu bar from visibleFrame.
         // Retain its last visible height so that those transitions cannot move the anchor.
         let topInset = screen.frame.maxY - screen.visibleFrame.maxY
@@ -52,6 +82,8 @@ final class LogoWindow: NSWindow {
         os_log("Restoring logo on display %u from (%{public}.1f, %{public}.1f) to (%{public}.1f, %{public}.1f)",
                log: .default, type: .info, targetDisplayID ?? 0,
                Double(frame.minX), Double(frame.minY), Double(expected.minX), Double(expected.minY))
+        isApplyingPlacement = true
+        defer { isApplyingPlacement = false }
         setFrame(expected, display: true)
         return true
     }

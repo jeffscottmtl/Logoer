@@ -54,7 +54,6 @@ class AppDelegate: NSObject, NSApplicationDelegate {
             while true {
                 Thread.sleep(forTimeInterval: 0.5)
                 DispatchQueue.main.async {
-                    repairLogoPositions()
                     getFullScreens()
                 }
             }
@@ -102,12 +101,12 @@ class AppDelegate: NSObject, NSApplicationDelegate {
     @objc func onScreenParametersChanged() {
         // Wait for AppKit to finish updating the display layout, and coalesce bursts.
         displayRefresh?.cancel()
-        let refresh = DispatchWorkItem { createLogo() }
+        let refresh = DispatchWorkItem { repairLogoPositions() }
         displayRefresh = refresh
         DispatchQueue.main.asyncAfter(deadline: .now() + 0.2, execute: refresh)
     }
 
-    @objc func onDisplayWake() { print("Display WakeUp"); createLogo() }
+    @objc func onDisplayWake() { print("Display WakeUp"); onScreenParametersChanged() }
     
     @objc func didActivateApplication(_ notification: Notification) {
         if logoStyle == "appicon",

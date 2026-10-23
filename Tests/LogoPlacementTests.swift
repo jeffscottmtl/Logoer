@@ -32,7 +32,7 @@ struct LogoPlacementTests {
         let expected = LogoWindow.logoFrame(screenFrame: screen.frame, visibleFrame: screen.visibleFrame)
         precondition(window.frame == expected, "Initial placement must match menu bar geometry")
         window.orderFront(nil)
-        // Reproduce the observed position, then run the same repair as the app's poll.
+        // Reproduce the observed position and verify the repair method directly.
         window.setFrameOrigin(NSPoint(x: screen.frame.maxX - 24, y: screen.frame.midY - 12))
         window.restorePlacement(on: screen)
         guard window.frame == expected else {
@@ -47,7 +47,29 @@ struct LogoPlacementTests {
         print("PASS: a resized logo returns to its 24-point frame")
         precondition(!window.restorePlacement(on: screen), "Correct placement must not cause another move")
         print("PASS: correct placement does not trigger a redundant move")
+        window.setFrameOrigin(NSPoint(x: screen.frame.maxX - 24, y: screen.frame.midY - 12))
+        let deadline = Date(timeIntervalSinceNow: 0.6)
+        while window.frame != expected && Date() < deadline {
+            RunLoop.main.run(until: Date(timeIntervalSinceNow: 0.02))
+        }
+        guard window.frame == expected else {
+            print("FAIL: movement must recover automatically without polling or a manual repair call")
+            window.close()
+            exit(1)
+        }
+        print("PASS: a move event automatically restores placement without polling")
+        window.setContentSize(NSSize(width: 80, height: 80))
+        let resizeDeadline = Date(timeIntervalSinceNow: 0.6)
+        while window.frame != expected && Date() < resizeDeadline {
+            RunLoop.main.run(until: Date(timeIntervalSinceNow: 0.02))
+        }
+        precondition(window.frame == expected, "A resize event must recover without polling")
+        print("PASS: a resize event automatically restores placement without polling")
+        window.setFrameOrigin(NSPoint(x: 250, y: 250))
         window.close()
+        RunLoop.main.run(until: Date(timeIntervalSinceNow: 0.2))
+        precondition(!window.isVisible, "A queued repair must not reopen a closed overlay")
+        print("PASS: closing a window cancels its queued placement repair")
         for _ in 0..<20 {
             let overlay = LogoWindow(screen: screen)
             overlay.close()
