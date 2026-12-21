@@ -21,6 +21,14 @@ struct LogoPlacementTests {
         }
         print("PASS: menu bar geometry works for displays to the left, above, and below")
         let frame = NSRect(x: 0, y: 0, width: 1710, height: 1107)
+        precondition(windowServerFrame(frame, primaryFrame: frame) == frame)
+        let above = NSRect(x: -500, y: 1107, width: 1920, height: 1080)
+        let below = NSRect(x: 200, y: -900, width: 1440, height: 900)
+        precondition(windowServerFrame(above, primaryFrame: frame)
+                     == NSRect(x: -500, y: -1080, width: 1920, height: 1080))
+        precondition(windowServerFrame(below, primaryFrame: frame)
+                     == NSRect(x: 200, y: 1107, width: 1440, height: 900))
+        print("PASS: full-screen matching and mask sampling use WindowServer coordinates")
         let visible = NSRect(x: 0, y: 0, width: 1710, height: 1072)
         precondition(LogoWindow.logoFrame(screenFrame: frame, visibleFrame: frame, minimumMenuBarHeight: 35)
                      == LogoWindow.logoFrame(screenFrame: frame, visibleFrame: visible),

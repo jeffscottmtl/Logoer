@@ -44,7 +44,7 @@ class AppDelegate: NSObject, NSApplicationDelegate {
     func applicationDidFinishLaunching(_ notification: Notification) {
         th.async {
             while true {
-                Thread.sleep(forTimeInterval: TimeInterval(self.maskInterval))
+                Thread.sleep(forTimeInterval: TimeInterval(max(1, self.maskInterval)))
                 DispatchQueue.main.async {
                     if !maskLock { refeshMask() } else { maskLock = false }
                 }
@@ -113,7 +113,6 @@ class AppDelegate: NSObject, NSApplicationDelegate {
            let userInfo = notification.userInfo,
            let app = userInfo[NSWorkspace.applicationUserInfoKey] as? NSRunningApplication {
             dataModel.appIcon = getIcon(app: app)
-            createLogo()
         }
     }
 }
@@ -155,9 +154,9 @@ func refeshMask() {
     if !maskMode { return }
     var masks = [maskImage]()
     let screens = NSScreen.screens
-    for index in screens.indices {
-        let screen = screens[index]
-        let origin = getOrigin(of: screen, in: screens)
+    guard let primary = screens.first else { return }
+    for (index, screen) in screens.enumerated() {
+        let origin = windowServerFrame(screen.frame, primaryFrame: primary.frame).origin
         let maskURL = getMaskURL(index: index)
         _ = process(path: "/usr/sbin/screencapture", arguments: ["-x", "-R", "\(origin.x),\(origin.y),4,4", maskURL.path])
         if let image = NSImage(contentsOf: maskURL) { masks.append(maskImage(url: maskURL, image: image)) }
@@ -197,18 +196,20 @@ func createLogo(noCache: Bool = false) {
 }
 
 func getFullScreens() {
-    var screenList = [NSRect]()
-    if let windows = CGWindowListCopyWindowInfo([.excludeDesktopElements, .optionOnScreenOnly], kCGNullWindowID) as? [[String: Any]] {
-        for window in windows {
-            if getOwner(window) == "SystemUIServer" { continue }
-            if let level = window[kCGWindowLayer as String] as? Int { if level != 0 { continue } }
-            if let bounds = window[kCGWindowBounds as String] as? [String: CGFloat] {
-                let windowRect = CGRect(x: bounds["X"] ?? 0, y: bounds["Y"] ?? 0, width: bounds["Width"] ?? 0, height: bounds["Height"] ?? 0)
-                for screen in NSScreen.screens {
-                    if windowRect.equalTo(screen.frame) { screenList.append(screen.frame) }
-                }
-            }
-        }
+    let screens = NSScreen.screens
+    guard let primary = screens.first,
+          let windows = CGWindowListCopyWindowInfo([.excludeDesktopElements, .optionOnScreenOnly],
+                                                   kCGNullWindowID) as? [[String: Any]] else { return }
+    let bounds = windows.compactMap { window -> CGRect? in
+        guard window[kCGWindowLayer as String] as? Int == 0,
+              let rect = window[kCGWindowBounds as String] as? [String: Any],
+              getOwner(window) != "SystemUIServer" else { return nil }
+        return CGRect(dictionaryRepresentation: rect as CFDictionary)
+    }
+    // Publish each display once, in display order, regardless of window stacking.
+    let screenList = screens.compactMap { screen -> NSRect? in
+        let frame = windowServerFrame(screen.frame, primaryFrame: primary.frame)
+        return bounds.contains(frame) ? screen.frame : nil
     }
     if screenList != dataModel.fullScreens {
         if screenList.count < dataModel.fullScreens.count {
@@ -232,21 +233,6 @@ func getOwner(_ w: [String: Any]) -> String {
         }
     }
     return name
-}
-
-func getOrigin(of screen: NSScreen, in screens: [NSScreen]) -> NSPoint {
-    if !screen.isMainScreen {
-        if let mainScreen = screens.first(where: { $0.isMainScreen }) {
-            let fullScreenRect = screens.reduce(NSRect.zero) { (result, screen) -> NSRect in result.union(screen.frame) }
-            let screenFrame = screen.frame
-            let mainScreenFrame = mainScreen.frame
-            let originOffset = fullScreenRect.size.height
-            let convertedMainOrigin = CGPoint(x: mainScreenFrame.origin.x, y: originOffset - mainScreenFrame.origin.y - mainScreenFrame.size.height)
-            let convertedOrigin = CGPoint(x: screenFrame.origin.x, y: originOffset - screenFrame.origin.y - screenFrame.size.height)
-            return NSPoint(x: convertedOrigin.x, y: convertedOrigin.y - convertedMainOrigin.y)
-        }
-    }
-    return NSPoint(x: 0, y: 0)
 }
 
 func getMaskURL(index: Int) -> URL {
@@ -325,10 +311,6 @@ extension NSScreen {
     }
     var displayID: CGDirectDisplayID? {
         return deviceDescription[NSDeviceDescriptionKey(rawValue: "NSScreenNumber")] as? CGDirectDisplayID
-    }
-    var isMainScreen: Bool {
-        guard let id = self.displayID else { return false }
-        return (CGDisplayIsMain(id) == 1)
     }
 }
 

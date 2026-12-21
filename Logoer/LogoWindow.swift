@@ -1,6 +1,13 @@
 import AppKit
 import os.log
 
+// AppKit measures upward from the primary display's bottom edge.
+// WindowServer and screencapture measure downward from its top edge.
+func windowServerFrame(_ frame: NSRect, primaryFrame: NSRect) -> CGRect {
+    CGRect(x: frame.minX - primaryFrame.minX, y: primaryFrame.maxY - frame.maxY,
+           width: frame.width, height: frame.height)
+}
+
 /// An overlay belongs to a display even if the system moves it onto another one.
 final class LogoWindow: NSWindow, NSWindowDelegate {
     let targetDisplayID: CGDirectDisplayID?
